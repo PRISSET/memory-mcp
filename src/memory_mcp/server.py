@@ -325,16 +325,23 @@ class _Activity:
 
 
 async def _watch(server: uvicorn.Server) -> None:
-    last_sync = time.monotonic()
+    """Every few seconds while agents are active (minutes when idle): probe the remote, sync only on change,
+    free the model when unused, exit when the watched process is gone. All blocking work runs in a thread."""
+    last_sync = last_errors = 0.0
     while not server.should_exit:
-        await asyncio.sleep(15)
-        await run_in_threadpool(embed.unload_if_idle)
-        if config.SYNC_INTERVAL and time.monotonic() - last_sync > config.SYNC_INTERVAL:
-            last_sync = time.monotonic()
-            r = await run_in_threadpool(svc.sync, "both" if config.AUTO_PUSH else "pull")
-            if r.get("pulled_files") or r.get("conflicts") or r.get("error"):
+        await asyncio.sleep(min(config.SYNC_ACTIVE_INTERVAL, 15))
+        now = time.monotonic()
+        idle = now - _last_request[0]
+        interval = config.SYNC_ACTIVE_INTERVAL if idle < config.ACTIVE_WINDOW else config.SYNC_IDLE_INTERVAL
+        if last_errors:
+            interval = max(interval, 60)          # remote unreachable: back off instead of hammering it
+        if interval and now - last_sync >= interval:
+            last_sync = now
+            r = await run_in_threadpool(svc.poll)
+            last_errors = now if r and r.get("error") else 0.0
+            if r and (r.get("pulled_files") or r.get("pushed_commits") or r.get("conflicts") or r.get("error")):
                 log.info("sync: %s", _dump(r))
-        idle = time.monotonic() - _last_request[0]
+        await run_in_threadpool(embed.unload_if_idle)
         if config.WATCH_PROCESS and idle > config.EXIT_GRACE and not config.process_running(config.WATCH_PROCESS):
             log.info("%s is closed and nothing asked for %.0f s: exiting", config.WATCH_PROCESS, idle)
             await run_in_threadpool(svc.sync, "push")   # leave nothing unpushed behind

@@ -423,7 +423,9 @@ Requires=memory-mcp.socket
 ExecStart={exe} serve
 EnvironmentFile=-{config_file}
 Environment=CUDA_VISIBLE_DEVICES=
-Nice=5
+Nice=10
+CPUSchedulingPolicy=batch
+IOSchedulingClass=idle
 """
 CLAUDE_MD_MARK = "## Memory MCP (`memory`)"
 CLAUDE_MD = """{mark}

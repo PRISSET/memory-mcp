@@ -66,11 +66,11 @@ def _rid(*parts: str) -> str:
 
 class KnowledgeService:
     def __init__(self, repo: KnowledgeRepo | None = None, index: Index | None = None,
-                 provider: EmbeddingProvider = default_provider, auto_push: bool = config.AUTO_PUSH):
+                 provider: EmbeddingProvider = default_provider, push_after_write: bool = config.AUTO_PUSH):
         self.repo = repo or KnowledgeRepo()
         self.index = index or Index()
         self.emb = provider
-        self.auto_push = auto_push
+        self.push_after_write = push_after_write   # debounced push right after each write
         self.lock = threading.RLock()
         self._push_timer: threading.Timer | None = None
 
@@ -187,9 +187,9 @@ class KnowledgeService:
         self._load_logs()
         self._schedule_push()
 
-    def _schedule_push(self, delay: float = 8.0) -> None:
+    def _schedule_push(self, delay: float = config.PUSH_DELAY) -> None:
         """Pushes are batched: a burst of writes goes up as one push a few seconds later."""
-        if not self.auto_push or not self.repo.has_origin():
+        if not self.push_after_write or not self.repo.has_origin():
             return
         if self._push_timer:
             self._push_timer.cancel()
@@ -701,6 +701,20 @@ class KnowledgeService:
             self.index.meta_set("last_sync_error", res.error)
             return {"remote": res.remote, "pulled_files": len(res.pulled), "pushed_commits": res.pushed,
                     "conflicts": res.conflicts, "index": stats, "error": res.error}
+
+    def poll(self) -> dict[str, Any] | None:
+        """Background tick: sync only if the remote moved or local commits wait; otherwise nothing but one
+        `git ls-remote`. Returns the sync result when one ran."""
+        if not self.repo.has_origin():
+            return None
+        try:
+            moved = self.repo.remote_moved()
+        except (GitError, OSError) as e:
+            self.index.meta_set("last_sync_error", str(e)[:300])
+            return {"error": str(e)}
+        if moved or self.repo.ahead():
+            return self.sync("both" if config.AUTO_PUSH else "pull")
+        return None
 
     def health(self) -> dict[str, Any]:
         counts = self.index.counts()

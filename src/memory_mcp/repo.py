@@ -199,6 +199,14 @@ class KnowledgeRepo:
             out.append((status[:1], path))
         return out
 
+    def remote_moved(self) -> bool:
+        """One small network round trip (`git ls-remote`, no objects): did the remote branch change since the last
+        fetch? Raises GitError when the remote cannot be reached."""
+        line = self.git("ls-remote", "origin", f"refs/heads/{self.branch}")
+        remote = line.split()[0] if line else None
+        local = self.git("rev-parse", "--verify", "-q", f"origin/{self.branch}", check=False) or None
+        return remote != local
+
     def ahead(self) -> int | None:
         """Commits not on the remote yet; None without a remote."""
         if not self.has_origin():

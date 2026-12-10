@@ -33,6 +33,10 @@ def running(name: str) -> bool:
     return False
 
 
+REMINDER = ("memory MCP: save new decisions, rejections, preferences, measurements and fixes with knowledge_add "
+            "yourself, without being asked; it syncs to git on its own.")
+
+
 def main() -> None:
     try:
         event = json.load(sys.stdin)
@@ -48,11 +52,11 @@ def main() -> None:
             context = json.load(r).get("context", "")
     except (OSError, ValueError):
         return
+    text = REMINDER
     if context:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": "Relevant knowledge (memory MCP; knowledge_get / knowledge_update by id):\n" + context,
-        }}, ensure_ascii=False))
+        text = "Relevant knowledge (memory MCP; knowledge_get / knowledge_update by id):\n" + context + "\n" + REMINDER
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}},
+                     ensure_ascii=False))
 
 
 if __name__ == "__main__":

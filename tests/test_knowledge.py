@@ -37,7 +37,7 @@ QUERIES = [
 
 def make_service(tmp: Path, name: str, remote: str | None) -> KnowledgeService:
     repo = KnowledgeRepo(tmp / name / "repo", remote=remote)
-    svc = KnowledgeService(repo, Index(tmp / name / "index.db"), auto_push=False)
+    svc = KnowledgeService(repo, Index(tmp / name / "index.db"), push_after_write=False)
     svc.start()
     return svc
 
@@ -255,3 +255,17 @@ def test_offline_machine_keeps_working(tmp_path):
     assert r["status"] == "created"
     assert s.sync()["error"]                 # reported, not raised
     assert s.search("офлайн заметка")["results"]
+
+
+def test_poll_syncs_only_on_change(tmp_path, remote):
+    a = make_service(tmp_path, "pa", remote)
+    a.sync()
+    b = make_service(tmp_path, "pb", remote)
+    b.sync()
+    assert a.poll() is None and b.poll() is None          # nothing moved: just one ls-remote each
+    z = b.add("Poll doc", "Пулл каждые 5 секунд подхватывает документ с другой машины.")["id"]
+    rb = b.poll()
+    assert rb and rb["pushed_commits"] >= 1, rb               # local commits waiting -> pushed
+    r = a.poll()
+    assert r and r["pulled_files"] >= 1 and a.get(z)["title"] == "Poll doc"
+    assert a.poll() is None

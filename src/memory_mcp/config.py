@@ -40,7 +40,11 @@ REPO_DIR = Path(_env("REPO_DIR", str(DATA_DIR / "knowledge")))   # git clone: th
 GITHUB_REPO = _env("GITHUB_REPO", "")         # owner/name or a git URL; empty -> local git only
 BRANCH = _env("BRANCH", "main")
 AUTHOR = _env("AUTHOR", f"{getpass.getuser()}@{socket.gethostname()}")
-SYNC_INTERVAL = float(_env("SYNC_INTERVAL", "300"))     # seconds between background pull/push; 0 = only on demand
+# Background sync: a cheap `git ls-remote` probe; fetch/merge/push run only when something changed on either side.
+SYNC_ACTIVE_INTERVAL = float(_env("SYNC_ACTIVE_INTERVAL", "5"))   # seconds, while agents use the server
+SYNC_IDLE_INTERVAL = float(_env("SYNC_IDLE_INTERVAL", "300"))     # seconds, when nobody asked for a while
+ACTIVE_WINDOW = float(_env("ACTIVE_WINDOW", "600"))               # "active" = a request within this many seconds
+PUSH_DELAY = float(_env("PUSH_DELAY", "2"))                       # a burst of writes goes up as one push
 AUTO_PUSH = _env("AUTO_PUSH", "1") == "1"
 
 HOST = "127.0.0.1"
