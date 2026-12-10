@@ -69,9 +69,12 @@ RRF_K = int(_env("RRF_K", "60"))
 CHUNK_CHARS = int(_env("CHUNK_CHARS", "1200"))
 MAX_CONTENT_CHARS = int(_env("MAX_CONTENT_CHARS", "60000"))   # bigger MCP inputs are refused
 
-# With a process name (e.g. codium) the server lives only while it runs: it exits after EXIT_GRACE idle seconds
-# once the process is gone. Empty -> the server stays up once started.
+# Comma-separated process names (AI agents and editors): the server lives while any of them runs and exits after
+# EXIT_GRACE idle seconds once all are gone (the systemd socket starts it again on the next request).
+# Empty -> the server stays up once started.
 WATCH_PROCESS = _env("WATCH_PROCESS", "")
+AI_CLIENTS = ("claude", "agy", "antigravity", "opencode", "codex", "gemini", "qwen", "crush", "aider", "goose", "amp",
+              "cursor", "code", "code-oss", "codium", "windsurf", "zed", "zeditor", "kiro", "trae", "void")
 EXIT_GRACE = float(_env("EXIT_GRACE", "90"))
 
 KINDS = ("fact", "decision", "preference", "rejected", "result", "howto", "note")
@@ -80,10 +83,12 @@ CONFIDENCE = ("unverified", "verified", "disputed")
 SOURCE_TYPES = ("experiment", "documentation", "paper", "issue", "conversation", "agent", "manual", "migration")
 
 
-def process_running(name: str) -> bool:
+def process_running(names: str) -> bool:
+    """Is any of these comma-separated process names running?"""
+    wanted = {n.strip() for n in names.split(",") if n.strip()}
     for comm in Path("/proc").glob("[0-9]*/comm"):
         try:
-            if comm.read_text().strip() == name:
+            if comm.read_text().strip() in wanted:
                 return True
         except OSError:
             continue

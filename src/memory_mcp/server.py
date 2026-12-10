@@ -343,7 +343,7 @@ async def _watch(server: uvicorn.Server) -> None:
                 log.info("sync: %s", _dump(r))
         await run_in_threadpool(embed.unload_if_idle)
         if config.WATCH_PROCESS and idle > config.EXIT_GRACE and not config.process_running(config.WATCH_PROCESS):
-            log.info("%s is closed and nothing asked for %.0f s: exiting", config.WATCH_PROCESS, idle)
+            log.info("no AI client is running and nothing asked for %.0f s: exiting", idle)
             await run_in_threadpool(svc.sync, "push")   # leave nothing unpushed behind
             server.should_exit = True
 

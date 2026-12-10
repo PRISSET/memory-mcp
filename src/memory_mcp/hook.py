@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code UserPromptSubmit hook: put the few knowledge documents that clearly match the prompt next to it.
 
-Standard library only (starts in ~30 ms with the system python). Does nothing when the watched editor (MEM_WATCH_PROCESS) is closed, the prompt
+Standard library only (starts in ~30 ms with the system python). Does nothing when the prompt
 is short, or the server does not answer: a hook must never get in the way.
 """
 
@@ -20,17 +20,6 @@ def setting(name: str, default: str) -> str:
 
 
 URL = f"http://127.0.0.1:{setting('MEM_PORT', '7377')}/api/inject"
-WATCH = setting("MEM_WATCH_PROCESS", "")
-
-
-def running(name: str) -> bool:
-    for comm in Path("/proc").glob("[0-9]*/comm"):
-        try:
-            if comm.read_text().strip() == name:
-                return True
-        except OSError:
-            continue
-    return False
 
 
 REMINDER = ("memory MCP: save new decisions, rejections, preferences, measurements and fixes with knowledge_add "
@@ -43,7 +32,7 @@ def main() -> None:
     except ValueError:
         return
     prompt = (event.get("prompt") or "").strip()
-    if len(prompt) < 15 or prompt.startswith("/") or (WATCH and not running(WATCH)):
+    if len(prompt) < 15 or prompt.startswith("/"):
         return
     body = json.dumps({"prompt": prompt, "cwd": event.get("cwd"), "session_id": event.get("session_id")}).encode()
     req = urllib.request.Request(URL, body, {"Content-Type": "application/json"})

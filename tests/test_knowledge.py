@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -269,3 +270,43 @@ def test_poll_syncs_only_on_change(tmp_path, remote):
     r = a.poll()
     assert r and r["pulled_files"] >= 1 and a.get(z)["title"] == "Poll doc"
     assert a.poll() is None
+
+
+# ---------- client configs ----------
+
+def test_clients_config_roundtrip(tmp_path, monkeypatch):
+    from memory_mcp import clients
+    other = {"mcpServers": {"research": {"command": "uv"}}, "theme": "dark"}
+    path = tmp_path / "mcp_config.json"
+    path.write_text(json.dumps(other))
+    agy = clients.JsonClient("agy", path, "mcpServers", {"serverUrl": clients.MCP_URL}, lambda: True)
+    assert clients.json_merge(path, clients._set_entry(agy, False))
+    data = json.loads(path.read_text())
+    assert data["mcpServers"]["memory"] == {"serverUrl": clients.MCP_URL} and data["mcpServers"]["research"]
+    assert not clients.json_merge(path, clients._set_entry(agy, False))          # idempotent
+    clients.json_merge(path, clients._set_entry(agy, True))
+    assert json.loads(path.read_text()) == other
+
+    toml = tmp_path / "config.toml"
+    toml.write_text('model = "x"\n\n[mcp_servers.other]\ncommand = "y"\n')
+    monkeypatch.setattr(clients, "CODEX_TOML", toml)
+    assert clients._codex(False) and not clients._codex(False)
+    assert 'url = "' in toml.read_text() and "[mcp_servers.other]" in toml.read_text()
+    clients._codex(True)
+    assert toml.read_text() == 'model = "x"\n\n[mcp_servers.other]\ncommand = "y"\n'
+
+    md = "# Mine\n\ntext\n\n## Other\nkeep\n"
+    added = clients.rules_section(md, clients.RULES.format(mark=clients.RULE_MARK, repo="r"))
+    assert "knowledge_add" in added and "## Other\nkeep" in added
+    assert clients.rules_section(added, "").strip() == md.strip()
+
+
+def test_clients_nested_section(tmp_path):
+    from memory_mcp import clients
+    path = tmp_path / "opencode.json"
+    path.write_text(json.dumps({"mcp": {"servers": {"research": {"type": "local"}}}}))
+    oc = clients.JsonClient("opencode", path, "mcp.servers", {"type": "remote", "url": "u"}, lambda: True)
+    clients.json_merge(path, clients._set_entry(oc, False))
+    assert json.loads(path.read_text())["mcp"]["servers"]["memory"]["url"] == "u"
+    clients.json_merge(path, clients._set_entry(oc, True))
+    assert json.loads(path.read_text()) == {"mcp": {"servers": {"research": {"type": "local"}}}}

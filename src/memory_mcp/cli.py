@@ -23,7 +23,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
 
-from memory_mcp import config
+from memory_mcp import clients, config
 
 app = typer.Typer(help="ML Knowledge Hub: общая база знаний агентов (поиск, запись, синхронизация с GitHub).",
                   no_args_is_help=True, add_completion=False)
@@ -427,36 +427,6 @@ Nice=10
 CPUSchedulingPolicy=batch
 IOSchedulingClass=idle
 """
-CLAUDE_MD_MARK = "## Memory MCP (`memory`)"
-CLAUDE_MD = """{mark}
-- ML Knowledge Hub: shared technical knowledge across projects, machines and agents (Markdown in the git
-  repository {repo}, searched locally). `knowledge_search(query)` before asking the user or redoing research /
-  benchmarks; `knowledge_get(id)` for a whole document; relevant documents may also arrive next to the prompt.
-- `knowledge_add` immediately, without being asked: a workflow / model / approach the user rejected (kind=rejected,
-  with why) or accepted (decision); a preference (preference); a measurement (result: GPU, settings, seconds, VRAM,
-  verdict); how something was finally made to work (howto). `project` = repo folder name; omit for general facts.
-  `aliases` = other names (ru/en, config keys); `claims` for numbers and recommendations.
-- One document = one self-contained piece of knowledge with concrete values. Outdated → `knowledge_update` or
-  `knowledge_archive(superseded_by=…)`. Claim conflicts / duplicate candidates in a result → judge them with
-  `knowledge_resolve`.
-- `research` recall/remember hold the research notebook (papers, ComfyUI runs); facts about the user, their
-  decisions and results that other projects / agents need go to `memory`.
-"""
-
-
-def _json_merge(path: Path, fn) -> bool:
-    data = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
-    before = json.dumps(data, sort_keys=True)
-    fn(data)
-    if json.dumps(data, sort_keys=True) == before:
-        return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        shutil.copy(path, path.with_suffix(path.suffix + ".bak"))
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    return True
-
-
 def _hook_command() -> str:
     return f"python3 {Path(__file__).with_name('hook.py')}"
 
@@ -475,22 +445,6 @@ def _drop_hook(settings: dict) -> None:
         settings["hooks"]["UserPromptSubmit"] = [g for g in groups if g["hooks"]]
         if not settings["hooks"]["UserPromptSubmit"]:
             del settings["hooks"]["UserPromptSubmit"]
-
-
-def _codium_mcp(data: dict, remove: bool = False) -> None:
-    servers = data.setdefault("servers", {})
-    if remove:
-        servers.pop("memory", None)
-    else:
-        servers["memory"] = {"type": "http", "url": f"{config.URL}/mcp"}
-
-
-def _claude_md_section(text: str, new: str) -> str:
-    """Replace the memory section (from its heading to the next '## ' heading) or append it."""
-    pattern = re.compile(re.escape(CLAUDE_MD_MARK) + r".*?(?=^## |\Z)", re.DOTALL | re.MULTILINE)
-    if pattern.search(text):
-        return pattern.sub(lambda _: new, text, count=1)
-    return text.rstrip("\n") + "\n\n" + new if new else text
 
 
 def _default_repo() -> str:
@@ -523,15 +477,17 @@ def _write_config(values: dict[str, str]) -> None:
 def install(repo: str = typer.Option(None, help="репозиторий знаний: owner/name или git URL "
                                                 "(по умолчанию <ваш gh login>/ml-knowledge, приватный)"),
             local: bool = typer.Option(False, "--local", help="без GitHub: только локальный git"),
-            watch: str = typer.Option(None, help="жить, пока запущен этот процесс (например codium); '' = всегда"),
+            always_on: bool = typer.Option(False, "--always-on",
+                                           help="не выключать сервер, когда закрыты все AI-клиенты"),
             hook: bool = typer.Option(True, help="авто-подстановка знаний в промпты Claude Code"),
-            claude_md: bool = typer.Option(True, help="правило про базу знаний в ~/.claude/CLAUDE.md")) -> None:
-    """Модель, репозиторий знаний, systemd-сокет, подключение Claude Code и VSCodium."""
+            rules: bool = typer.Option(True, help="правило про базу знаний в глобальных правилах агентов")) -> None:
+    """Модель, репозиторий знаний, systemd-сокет и подключение всех найденных AI-клиентов."""
     from memory_mcp import embed
     from memory_mcp.repo import KnowledgeRepo
     from memory_mcp.service import KnowledgeService
 
     repo = "" if local else (repo if repo is not None else config.GITHUB_REPO or _default_repo())
+    watch = "" if always_on else ",".join(config.AI_CLIENTS)
     _write_config({"MEM_GITHUB_REPO": repo, "MEM_WATCH_PROCESS": watch})
     with con.status(f"модель {config.MODEL_REPO} (INT8, ~330 МБ)…"):
         embed.download()
@@ -553,25 +509,13 @@ def install(repo: str = typer.Option(None, help="репозиторий знан
     (units / "memory-mcp.service").write_text(UNIT_SERVICE.format(exe=exe, config_file=config.CONFIG_FILE))
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "--user", "enable", "--now", "memory-mcp.socket"], check=True)
-    con.print(f"[green]✓[/] systemd: сокет {config.HOST}:{config.PORT}, сервер стартует по запросу")
+    con.print(f"[green]✓[/] systemd: сокет {config.HOST}:{config.PORT}, сервер стартует по запросу"
+              + ("" if always_on else ", выключается, когда закрыты все AI-клиенты"))
 
-    if shutil.which("claude"):
-        subprocess.run(["claude", "mcp", "remove", "--scope", "user", "memory"], capture_output=True, check=False)
-        subprocess.run(["claude", "mcp", "add", "--scope", "user", "--transport", "http", "memory",
-                        f"{config.URL}/mcp"], check=True, capture_output=True)
-        con.print("[green]✓[/] Claude Code: MCP-сервер memory (для всех проектов)")
-    if hook and _json_merge(Path.home() / ".claude/settings.json", _add_hook):
+    for item in clients.connect(repo, rules=rules):
+        con.print(f"[green]✓[/] {item}")
+    if hook and shutil.which("claude") and clients.json_merge(Path.home() / ".claude/settings.json", _add_hook):
         con.print("[green]✓[/] Claude Code: хук UserPromptSubmit")
-    if claude_md:
-        md = Path.home() / ".claude/CLAUDE.md"
-        old = md.read_text() if md.exists() else ""
-        new = _claude_md_section(old, CLAUDE_MD.format(mark=CLAUDE_MD_MARK, repo=repo or "(local)"))
-        if new != old:
-            md.write_text(new)
-            con.print("[green]✓[/] ~/.claude/CLAUDE.md: правило про базу знаний")
-    codium = Path.home() / ".config/VSCodium/User/mcp.json"
-    if codium.parent.exists() and _json_merge(codium, _codium_mcp):
-        con.print("[green]✓[/] VSCodium: mcp.json")
     con.print(f"\nПанель: [bold]{config.URL}[/]   CLI: [bold]mem --help[/]")
 
 
@@ -583,21 +527,17 @@ def uninstall() -> None:
     for name in ("memory-mcp.socket", "memory-mcp.service"):
         (Path.home() / ".config/systemd/user" / name).unlink(missing_ok=True)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    if shutil.which("claude"):
-        subprocess.run(["claude", "mcp", "remove", "--scope", "user", "memory"], capture_output=True, check=False)
-    _json_merge(Path.home() / ".claude/settings.json", _drop_hook)
-    codium = Path.home() / ".config/VSCodium/User/mcp.json"
-    if codium.exists():
-        _json_merge(codium, lambda d: _codium_mcp(d, remove=True))
-    md = Path.home() / ".claude/CLAUDE.md"
-    if md.exists() and CLAUDE_MD_MARK in md.read_text():
-        md.write_text(_claude_md_section(md.read_text(), ""))
+    for item in clients.connect("", remove=True):
+        con.print(f"[red]−[/] {item}")
+    settings = Path.home() / ".claude/settings.json"
+    if settings.exists():
+        clients.json_merge(settings, _drop_hook)
     con.print(f"отключено; репозиторий: {config.REPO_DIR}, индекс: {config.DB_PATH}")
 
 
 @app.command()
 def status() -> None:
-    """Сокет, сервер, Codium."""
+    """Сокет, сервер, AI-клиенты."""
     def state(unit: str) -> str:
         return subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True,
                               text=True, check=False).stdout.strip()
@@ -605,7 +545,9 @@ def status() -> None:
     con.print(f"сервер: {state('memory-mcp.service')}  [dim](стартует по первому запросу)[/]")
     if config.WATCH_PROCESS:
         running = config.process_running(config.WATCH_PROCESS)
-        con.print(f"{config.WATCH_PROCESS}: {'запущен' if running else 'не запущен'}")
+        con.print(f"AI-клиенты: {'есть запущенные' if running else 'ни одного (сервер скоро выключится)'}")
+    else:
+        con.print("сервер: всегда включён")
     con.print(f"репозиторий: {config.REPO_DIR} → {config.GITHUB_REPO or 'только локальный git'}")
     con.print(f"настройки: {config.CONFIG_FILE}")
     con.print(f"индекс: {config.DB_PATH}")
