@@ -1,0 +1,38 @@
+[project]
+name = "memory-mcp"
+version = "0.1.0"
+description = "ML Knowledge Hub: shared technical knowledge for AI agents. Markdown in GitHub, local hybrid search (SQLite FTS5 + EmbeddingGemma 2 ONNX on CPU), MCP server"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "huggingface-hub>=2.7",
+    "mcp>=2.3,<3",
+    "numpy>=2.5",
+    "onnxruntime>=1.32",
+    "pydantic>=2.14",
+    "pyyaml>=6.0",
+    "rich>=13",
+    "starlette>=1.10",
+    "tokenizers>=0.23",
+    "typer>=0.12",
+    "uvicorn>=0.56",
+]
+
+[project.urls]
+Repository = "https://github.com/PRISSET/memory-mcp"
+
+[project.scripts]
+mem = "memory_mcp.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.17",
+]
+
+[tool.ruff]
+line-length = 120
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"

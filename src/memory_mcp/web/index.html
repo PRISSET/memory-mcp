@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ML Knowledge Hub</title>
+<style>
+  :root {
+    --bg: #f6f6f3; --panel: #ffffff; --ink: #1d1d1b; --muted: #6f6f69; --line: #e4e3de; --accent: #3b5bdb;
+    --fact: #6f6f69; --note: #9a9a93; --decision: #8a3ffc; --preference: #0b7fa8; --rejected: #d03b3b;
+    --result: #1f8a4c; --howto: #b7791f; --warn: #b7791f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141414; --panel: #1c1c1b; --ink: #ecebe6; --muted: #9a9994; --line: #2c2c2a; --accent: #8ea6ff;
+      --fact: #a3a29c; --note: #77766f; --decision: #b48cff; --preference: #5cc4e8; --rejected: #ff7a7a;
+      --result: #5fd394; --howto: #f2c05c; --warn: #f2c05c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; padding: 28px 20px 80px; }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
+  #stats { color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 4px; margin-left: auto; }
+  nav button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+  input, select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 11px; outline: none; }
+  input[type=search] { flex: 1; min-width: 240px; font-size: 16px; padding: 10px 14px; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  button { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px;
+    cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
+  .chip { border-radius: 999px; padding: 3px 11px; font-size: 13px; border: 1px solid var(--line);
+    background: var(--panel); cursor: pointer; user-select: none; }
+  .chip.on { border-color: currentColor; font-weight: 600; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 16px;
+    margin-bottom: 10px; }
+  .card.open { border-color: var(--accent); }
+  .meta { display: flex; gap: 10px; align-items: center; font-size: 12.5px; color: var(--muted); flex-wrap: wrap; }
+  .kind { font-weight: 600; text-transform: uppercase; letter-spacing: .04em; font-size: 11.5px; }
+  .title { font-weight: 600; margin: 2px 0; cursor: pointer; }
+  .snippet { color: var(--muted); white-space: pre-wrap; word-wrap: break-word; max-height: 4.5em; overflow: hidden; }
+  .body { white-space: pre-wrap; word-wrap: break-word; margin-top: 8px; }
+  .sim { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .rel { font-size: 13px; margin-top: 6px; }
+  .rel a { color: var(--accent); cursor: pointer; }
+  .tools { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+  .tools button { padding: 3px 10px; font-size: 13px; }
+  form.edit { display: grid; gap: 8px; margin-top: 10px; }
+  form.edit textarea { min-height: 160px; font: 13.5px/1.5 ui-monospace, monospace; }
+  form.edit .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  form.edit .row > * { flex: 1; min-width: 140px; }
+  .warn { color: var(--warn); font-size: 13.5px; margin: 4px 0; }
+  .empty { color: var(--muted); text-align: center; padding: 50px 0; }
+  pre.kv { white-space: pre-wrap; font: 13px/1.5 ui-monospace, monospace; }
+  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--ink);
+    color: var(--bg); padding: 9px 16px; border-radius: 8px; font-size: 14px; opacity: 0; transition: .2s;
+    pointer-events: none; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ML Knowledge Hub</h1>
+    <span id="stats"></span>
+    <nav>
+      <button data-tab="docs" class="on">Знания</button>
+      <button data-tab="dups">Дубли</button>
+      <button data-tab="conflicts">Конфликты</button>
+      <button data-tab="health">Состояние</button>
+    </nav>
+  </header>
+
+  <section id="tab-docs">
+    <div class="bar">
+      <input type="search" id="q" placeholder="Поиск по смыслу, словам и синонимам…  ( / )" autofocus>
+      <select id="cat"><option value="">все категории</option></select>
+      <select id="status">
+        <option value="active">активные</option>
+        <option value="active,archived,superseded,needs_review">все статусы</option>
+        <option value="needs_review">на проверке</option>
+        <option value="archived,superseded">архив</option>
+      </select>
+      <button class="primary" id="newbtn">+ Знание</button>
+      <button id="syncbtn" title="pull + push с GitHub">⟳ Sync</button>
+    </div>
+    <div class="chips" id="kinds"></div>
+    <div id="newform"></div>
+    <div id="list"></div>
+  </section>
+  <section id="tab-dups" hidden><div id="dups"></div></section>
+  <section id="tab-conflicts" hidden><div id="conflicts"></div></section>
+  <section id="tab-health" hidden><pre class="kv" id="health"></pre></section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const KINDS = ["fact", "decision", "preference", "rejected", "result", "howto", "note"];
+const $ = (s, el = document) => el.querySelector(s);
+const state = { kind: "", open: null };
+
+// Document text is untrusted: build DOM with textContent only.
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "on") for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k === "style") el.style.cssText = v;
+    else if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false)
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+function kindChips() {
+  const box = $("#kinds"); box.replaceChildren();
+  for (const k of ["", ...KINDS]) {
+    box.append(h("span", { class: "chip" + (state.kind === k ? " on" : ""),
+      style: k ? `color: var(--${k})` : "", on: { click: () => { state.kind = k; kindChips(); load(); } } },
+      k || "все"));
+  }
+}
+
+async function loadStats() {
+  const s = await api("/api/health");
+  $("#stats").textContent = `${s.documents} документов · ${s.relations} связей · ${s.claims} claims` +
+    (s.unpushed_commits ? ` · не отправлено ${s.unpushed_commits}` : "") +
+    (s.open_sync_conflicts ? ` · sync-конфликтов ${s.open_sync_conflicts}` : "");
+  const sel = $("#cat"), cur = sel.value;
+  sel.replaceChildren(h("option", { value: "" }, "все категории"),
+    ...Object.entries(s.by_category).map(([c, n]) => h("option", { value: c }, `${c} (${n})`)));
+  sel.value = cur;
+  $("#health").textContent = JSON.stringify(s, null, 2);
+}
+
+async function load() {
+  const q = $("#q").value.trim();
+  const p = new URLSearchParams({ limit: 40 });
+  if (q) p.set("q", q);
+  if (state.kind) p.set("kind", state.kind);
+  if ($("#cat").value) p.set("category", $("#cat").value);
+  p.set("status", $("#status").value);
+  try {
+    const data = await api("/api/docs?" + p);
+    const items = q ? data.results : data;
+    const list = $("#list"); list.replaceChildren();
+    if (q && data.warnings.length) data.warnings.forEach(w => list.append(h("div", { class: "warn" }, "⚠ " + w)));
+    if (!items.length) list.append(h("div", { class: "empty" }, q ? "ничего не найдено" : "пусто"));
+    items.forEach(d => list.append(card(d)));
+  } catch (e) { toast(e.message); }
+}
+
+function card(d) {
+  const el = h("div", { class: "card", id: "c-" + d.id });
+  const meta = h("div", { class: "meta" },
+    h("span", { class: "kind", style: `color: var(--${d.kind})` }, d.kind),
+    h("span", {}, d.category), d.project ? h("span", {}, "· " + d.project) : null,
+    d.status !== "active" ? h("span", {}, "(" + d.status + ")") : null,
+    h("span", {}, (d.updated_at || "").slice(0, 10)),
+    d.sim !== undefined ? h("span", { class: "sim", title: "cosine лучшего фрагмента · методы" },
+      `${d.sim.toFixed(2)} · ${(d.matched_by || []).join("+")}`) : null);
+  const text = d.content ?? d.body ?? "";
+  el.append(meta, h("div", { class: "title", on: { click: () => toggle(el, d.id) } }, d.title),
+    h("div", { class: "snippet" }, text.replace(/^# .*\n+/, "")));
+  return el;
+}
+
+async function toggle(el, id) {
+  if (el.classList.contains("open")) { el.classList.remove("open"); el.querySelector(".full")?.remove(); return; }
+  const d = await api("/api/docs/" + id);
+  el.classList.add("open");
+  el.querySelector(".snippet").hidden = true;
+  const full = h("div", { class: "full" },
+    h("div", { class: "meta" }, `id ${d.id} · ${d.path} · ${d.author} · ${d.confidence} · ${d.source_type}`),
+    d.aliases.length ? h("div", { class: "meta" }, "aliases: " + d.aliases.join(", ")) : null,
+    d.tags.length ? h("div", { class: "meta" }, "tags: " + d.tags.join(", ")) : null,
+    h("div", { class: "body" }, d.body),
+    ...d.relations.map(r => h("div", { class: "rel" }, `${r.type} ${r.direction === "out" ? "→" : "←"} `,
+      h("a", { on: { click: () => { $("#q").value = r.title; load(); } } }, r.title),
+      r.note ? ` (${r.note})` : "")),
+    ...d.claims.map(c => h("div", { class: "rel" },
+      `claim: ${c.subject} · ${c.predicate} = ${c.value} ${Object.keys(c.conditions).length ?
+        JSON.stringify(c.conditions) : ""}`)),
+    h("div", { class: "tools" },
+      h("button", { on: { click: () => editForm(el, d) } }, "Править"),
+      d.status === "active" ? h("button", { on: { click: () => archive(d.id) } }, "В архив") : null,
+      h("button", { on: { click: () => { navigator.clipboard.writeText(d.id); toast("id скопирован"); } } }, "id")));
+  el.append(full);
+}
+
+function fields(d = {}) {
+  return h("form", { class: "edit" },
+    h("input", { name: "title", placeholder: "Заголовок", value: d.title || "", required: true }),
+    h("div", { class: "row" },
+      h("input", { name: "category", placeholder: "категория (lora/training)", value: d.category || "general" }),
+      h("select", { name: "kind" }, ...KINDS.map(k => h("option", { value: k, selected: k === (d.kind || "fact") }, k))),
+      h("input", { name: "project", placeholder: "проект", value: d.project || "" })),
+    h("textarea", { name: "content", placeholder: "Текст (Markdown)" },
+      (d.body || "").replace(/^# .*\n+/, "")),
+    h("div", { class: "row" },
+      h("input", { name: "aliases", placeholder: "aliases через запятую", value: (d.aliases || []).join(", ") }),
+      h("input", { name: "tags", placeholder: "tags через запятую", value: (d.tags || []).join(", ") })));
+}
+
+function formData(form) {
+  const f = Object.fromEntries(new FormData(form));
+  f.aliases = f.aliases.split(",").map(s => s.trim()).filter(Boolean);
+  f.tags = f.tags.split(",").map(s => s.trim()).filter(Boolean);
+  return f;
+}
+
+function editForm(el, d) {
+  const form = fields(d);
+  form.append(h("div", { class: "tools" }, h("button", { class: "primary", type: "submit" }, "Сохранить"),
+    h("button", { type: "button", on: { click: () => form.remove() } }, "Отмена")));
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    try { await api("/api/docs/" + d.id, { method: "PATCH", body: formData(form) }); toast("сохранено, закоммичено");
+      load(); } catch (err) { toast(err.message); }
+  });
+  el.append(form);
+}
+
+function newForm() {
+  const box = $("#newform");
+  if (box.firstChild) { box.replaceChildren(); return; }
+  const form = fields();
+  form.classList.add("card");
+  form.append(h("div", { class: "tools" }, h("button", { class: "primary", type: "submit" }, "Добавить"),
+    h("button", { type: "button", on: { click: () => box.replaceChildren() } }, "Отмена")));
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    try {
+      const r = await api("/api/docs", { method: "POST", body: { ...formData(form), source_type: "manual" } });
+      if (r.status !== "created") { toast(`${r.status}: ${r.message}`); return; }
+      toast(r.review?.length ? "добавлено; есть похожие — см. Дубли" : "добавлено");
+      box.replaceChildren(); load(); loadStats();
+    } catch (err) { toast(err.message); }
+  });
+  box.append(form);
+}
+
+async function archive(id) {
+  const reason = prompt("Причина (необязательно):") ?? null;
+  if (reason === null) return;
+  await api(`/api/docs/${id}?reason=${encodeURIComponent(reason)}`, { method: "DELETE" });
+  toast("в архиве (файл остался в репозитории)"); load(); loadStats();
+}
+
+async function loadDups() {
+  const items = await api("/api/duplicates");
+  const box = $("#dups"); box.replaceChildren();
+  if (!items.length) box.append(h("div", { class: "empty" }, "дублей нет"));
+  for (const x of items) {
+    const pair = x.ids.join(":");
+    box.append(h("div", { class: "card" },
+      h("div", { class: "meta" }, h("span", { class: "kind" }, x.kind), `${x.similarity.toFixed(3)}`,
+        x.verdict ? `вердикт: ${x.verdict}` : null),
+      h("div", {}, (x.titles || x.ids).join("  ⟷  ")),
+      h("div", { class: "tools" },
+        h("button", { on: { click: () => verdict(pair, "duplicate", loadDups) } }, "Это дубль"),
+        h("button", { on: { click: () => verdict(pair, "not_duplicate", loadDups) } }, "Разные"))));
+  }
+}
+
+async function loadConflicts() {
+  const items = await api("/api/conflicts?status=all");
+  const box = $("#conflicts"); box.replaceChildren();
+  if (!items.length) box.append(h("div", { class: "empty" }, "противоречий нет"));
+  for (const c of items) {
+    if (c.kind === "sync") {
+      box.append(h("div", { class: "card" },
+        h("div", { class: "meta" }, h("span", { class: "kind", style: "color: var(--rejected)" }, "sync"), c.status),
+        h("div", {}, `${c.path}: локальная версия сохранена в ${c.local_copy}`),
+        c.status === "open" ? h("div", { class: "tools" },
+          h("button", { on: { click: () => verdict(c.pair, "keep_remote", loadConflicts) } }, "Оставить удалённую"),
+          h("button", { on: { click: () => verdict(c.pair, "keep_local", loadConflicts) } }, "Вернуть локальную"))
+          : null));
+      continue;
+    }
+    const side = s => h("div", { class: "rel" }, h("b", {}, s.title), ` — ${s.subject} · ${s.predicate} = ${s.value} `,
+      Object.keys(s.conditions).length ? JSON.stringify(s.conditions) : "");
+    box.append(h("div", { class: "card" },
+      h("div", { class: "meta" }, h("span", { class: "kind", style: "color: var(--rejected)" }, c.rule),
+        c.explanation, c.verdict ? `→ ${c.verdict}` : null),
+      side(c.a), side(c.b),
+      h("div", { class: "tools" }, ...["contradiction", "conditional", "compatible", "insufficient_evidence"].map(v =>
+        h("button", { on: { click: () => verdict(c.pair, v, loadConflicts) } }, v)))));
+  }
+}
+
+async function verdict(pair, v, reload) {
+  try { await api("/api/resolve", { method: "POST", body: { pair, verdict: v } }); toast("вердикт записан"); reload(); }
+  catch (e) { toast(e.message); }
+}
+
+function tab(name) {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+  document.querySelectorAll("section").forEach(s => s.hidden = s.id !== "tab-" + name);
+  ({ docs: load, dups: loadDups, conflicts: loadConflicts, health: loadStats })[name]();
+}
+
+document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => tab(b.dataset.tab)));
+let timer;
+$("#q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 250); });
+$("#cat").addEventListener("change", load);
+$("#status").addEventListener("change", load);
+$("#newbtn").addEventListener("click", newForm);
+$("#syncbtn").addEventListener("click", async () => {
+  toast("синхронизация…");
+  try { const r = await api("/api/sync", { method: "POST", body: {} });
+    toast(r.error ? "ошибка: " + r.error : `получено ${r.pulled_files}, отправлено ${r.pushed_commits}` +
+      (r.conflicts.length ? `, конфликтов ${r.conflicts.length}` : ""));
+    load(); loadStats(); } catch (e) { toast(e.message); }
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") {
+    e.preventDefault(); $("#q").focus();
+  }
+});
+kindChips(); loadStats(); load();
+</script>
+</body>
+</html>
