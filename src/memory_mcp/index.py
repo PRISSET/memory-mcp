@@ -374,6 +374,10 @@ class Index:
         marks = ", ".join("?" for _ in keys)
         return [dict(r) for r in self.conn.execute(f"SELECT * FROM claims WHERE key IN ({marks})", keys)]
 
+    def claim(self, claim_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM claims WHERE id = ?", (claim_id,)).fetchone()
+        return dict(row) if row else None
+
     def all_claims(self) -> list[dict[str, Any]]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM claims")]
 

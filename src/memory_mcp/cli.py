@@ -163,21 +163,40 @@ def add(title: str, text: str = typer.Argument(None, help="текст; '-' = std
         category: str = typer.Option("general", "-c"), kind: str = typer.Option("fact", "-k"),
         project: str = typer.Option(None, "-p"), tags: str = typer.Option(None, "--tags"),
         aliases: str = typer.Option(None, "-a", "--aliases", help="через запятую"),
-        importance: int = typer.Option(2, "-i", min=1, max=3), force: bool = typer.Option(False, "--force")) -> None:
+        importance: int = typer.Option(2, "-i", min=1, max=3), force: bool = typer.Option(False, "--force"),
+        scope: str = typer.Option(None, "-s", "--scope", help="shared (в git) | personal (только тут)")) -> None:
     """Добавить знание."""
     if text == "-":
         text = sys.stdin.read()
     elif text is None:
         text = _editor("")
     body = {"title": title, "content": text, "category": category, "kind": kind, "project": project,
-            "tags": tags, "aliases": aliases, "importance": importance, "source_type": "manual", "force": force}
+            "tags": tags, "aliases": aliases, "importance": importance, "source_type": "manual", "force": force,
+            "scope": scope}
     r = api.call("POST", "/api/docs", body, lambda s: s.add(**body))
     if r["status"] != "created":
         con.print(f"[yellow]{r['status']}[/] {r['duplicate_of'][:8]}: {r['message']}")
         return
-    con.print(f"[green]добавлено[/] {r['id'][:8]}  [dim]{r['path']}[/]")
+    con.print(f"[green]добавлено[/] {r['id'][:8]} ({r['scope']})  [dim]{r['path']}[/]")
     for x in r.get("review", []):
         con.print(f"[yellow]похоже на {x['id'][:8]} ({x['similarity']}): {x['title']}[/]")
+
+
+@app.command()
+def scope(ref: str, where: str = typer.Argument(..., help="shared | personal")) -> None:
+    """Перенести документ: shared (в общий git) или personal (только на этой машине)."""
+    r = api.call("PATCH", f"/api/docs/{urllib.parse.quote(ref, safe='')}", {"scope": where},
+                 lambda s: s.update(ref, scope=where))
+    con.print(f"{r['id'][:8]} → {r['scope']}  [dim]{r['path']}[/]")
+
+
+@app.command()
+def privatize(apply: bool = typer.Option(False, "--apply", help="перенести, а не только показать")) -> None:
+    """Найти в общем репо проектные документы и предпочтения и убрать их в личные."""
+    items = api.call("POST", "/api/privatize", {"apply": apply}, lambda s: s.privatize(apply))
+    for d in items:
+        con.print(f"{d['id'][:8]} {d['title']}  [dim]{d['path']}[/]")
+    con.print(f"{'перенесено' if apply else 'найдено (mem privatize --apply перенесёт)'}: {len(items)}")
 
 
 def _editor(text: str, suffix: str = ".md") -> str:

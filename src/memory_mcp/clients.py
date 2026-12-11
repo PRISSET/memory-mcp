@@ -70,13 +70,17 @@ RULE_FILES = [
 ]
 RULE_MARK = "## Memory MCP (`memory`)"
 RULES = """{mark}
-- ML Knowledge Hub: shared technical knowledge across projects, machines and agents (Markdown in the git
-  repository {repo}, searched locally). `knowledge_search(query)` before asking the user or redoing research /
+- ML Knowledge Hub: ML knowledge shared with the team (git repository {repo}) plus the user's personal notes kept
+  only on this machine, both searched locally. `knowledge_search(query)` before asking the user or redoing research /
   benchmarks; `knowledge_get(id)` for a whole document; relevant documents may also arrive next to the prompt.
 - `knowledge_add` immediately, without being asked: a workflow / model / approach the user rejected (kind=rejected,
   with why) or accepted (decision); a preference (preference); a measurement (result: GPU, settings, seconds, VRAM,
-  verdict); how something was finally made to work (howto). `project` = repo folder name; omit for general facts.
-  `aliases` = other names (ru/en, config keys); `claims` for numbers and recommendations. It syncs to git by itself.
+  verdict); how something was finally made to work (howto). `aliases` = other names (ru/en, config keys); `claims`
+  for numbers and recommendations.
+- Shared (pushed to git for everyone): training, models, workflows, measurements, how-tos, written without project
+  names, servers, domains or private details. Personal (this machine only): the user's projects (`project` = repo
+  folder name), preferences and rules (kind=preference), servers, accounts. project or kind=preference makes a
+  document personal by itself; `scope` sets it explicitly.
 - One document = one self-contained piece of knowledge with concrete values. Outdated → `knowledge_update` or
   `knowledge_archive(superseded_by=…)`. Claim conflicts / duplicate candidates in a result → judge them with
   `knowledge_resolve`.

@@ -21,6 +21,8 @@ from memory_mcp.documents import utcnow
 
 log = logging.getLogger(__name__)
 
+PERSONAL = "personal/"   # the user's own notes: same layout, kept in this folder, never committed or pushed
+
 SKELETON = {
     ".gitattributes": "*.jsonl merge=union\n",
     ".gitignore": "*.db\n*.db-*\n.cache/\n__pycache__/\n",
@@ -126,8 +128,16 @@ class KnowledgeRepo:
                     path.write_text(text)
                     made.append(rel)
             (self.root / "knowledge").mkdir(exist_ok=True)
+            self._exclude_personal()
             if made:
                 self.commit(made, "init knowledge repository layout")
+
+    def _exclude_personal(self) -> None:
+        exclude = self.root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        lines = exclude.read_text().splitlines() if exclude.exists() else []
+        if f"/{PERSONAL}" not in lines:
+            exclude.write_text("\n".join([*lines, f"/{PERSONAL}"]) + "\n")
 
     # ---------- files ----------
 
@@ -149,7 +159,7 @@ class KnowledgeRepo:
 
     def move(self, old: str, new: str) -> None:
         self.path(new).parent.mkdir(parents=True, exist_ok=True)
-        if self.git("ls-files", "--", old):
+        if not new.startswith(PERSONAL) and self.git("ls-files", "--", old):
             self.git("mv", "-f", "--", old, new)
         else:
             self.path(old).replace(self.path(new))
@@ -173,11 +183,15 @@ class KnowledgeRepo:
         return out
 
     def markdown_files(self) -> list[str]:
-        base = self.root / "knowledge"
-        return sorted(str(p.relative_to(self.root)) for p in base.rglob("*.md")) if base.exists() else []
+        out = []
+        for base in (self.root / "knowledge", self.root / PERSONAL / "knowledge"):
+            if base.exists():
+                out += [str(p.relative_to(self.root)) for p in base.rglob("*.md")]
+        return sorted(out)
 
     def commit(self, paths: list[str], message: str) -> str | None:
         with self.lock:
+            paths = [p for p in paths if not p.startswith(PERSONAL)]   # personal files never reach git
             tracked = set(self.git("ls-files", "--", *paths).splitlines()) if paths else set()
             paths = [p for p in paths if (self.root / p).exists() or p in tracked]   # a moved file is gone
             if paths:

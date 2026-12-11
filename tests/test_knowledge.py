@@ -149,7 +149,7 @@ def test_update_moves_file_and_keeps_id(svc):
     doc = svc.search("TensorRT engine")["results"][0]
     r = svc.update(doc["id"], category="engines/tensorrt", add_aliases=["trt"])
     got = svc.get(doc["id"][:8])
-    assert got["path"].startswith("knowledge/engines/tensorrt/") and "trt" in got["aliases"]
+    assert got["path"].startswith("personal/knowledge/engines/tensorrt/") and "trt" in got["aliases"]
     assert not (svc.repo.root / doc["path"]).exists() and r["id"] == doc["id"]
 
 
@@ -310,3 +310,64 @@ def test_clients_nested_section(tmp_path):
     assert json.loads(path.read_text())["mcp"]["servers"]["memory"]["url"] == "u"
     clients.json_merge(path, clients._set_entry(oc, True))
     assert json.loads(path.read_text()) == {"mcp": {"servers": {"research": {"type": "local"}}}}
+
+
+# ---------- shared vs personal ----------
+
+def test_project_and_preferences_never_reach_git(tmp_path, remote):
+    a = make_service(tmp_path, "pa", remote)
+    shared = a.add("Flux FP8 VRAM", "FP8 веса Flux занимают 12 ГБ VRAM вместо 23 на 4090.", kind="result",
+                   claims=[{"subject": "Flux FP8", "predicate": "VRAM", "value": "12 GB"}])
+    proj = a.add("Прод сервер", "API проекта крутится на порту 8080, деплой через rsync.", project="web-api",
+                 claims=[{"subject": "web-api", "predicate": "port", "value": 8080}])
+    pref = a.add("Ответы по-русски", "Пользователь хочет ответы только по-русски.", kind="preference")
+    assert shared["scope"] == "shared" and proj["scope"] == "personal" and pref["scope"] == "personal"
+    a.link(proj["id"], shared["id"], "references")
+    assert a.sync()["error"] is None
+
+    tracked = a.repo.git("ls-files")
+    assert "Прод" not in tracked and "personal/" not in tracked
+    shared_logs = "".join(a.repo.read(f) for f in ("relations/claims.jsonl", "relations/document-relations.jsonl"))
+    assert proj["id"] not in shared_logs and shared["id"] in shared_logs and "8080" not in shared_logs
+
+    b = make_service(tmp_path, "pb", remote)
+    b.sync()
+    assert b.get(shared["id"])["title"] == "Flux FP8 VRAM"
+    with pytest.raises(NotFound):
+        b.get(proj["id"])
+    # the owner still finds personal documents, with their claims and relations
+    hit = a.search("на каком порту прод")["results"][0]
+    assert hit["id"] == proj["id"] and hit["scope"] == "personal"
+    assert a.get(proj["id"])["claims"] and a.get(proj["id"])["relations"]
+
+    with pytest.raises(ValueError):
+        a.add("Смешанный", "Обучение LoRA проекта X: lr 1e-4.", project="x", scope="shared")
+
+
+def test_scope_moves_document_and_its_records(tmp_path, remote):
+    a = make_service(tmp_path, "sa", remote)
+    d = a.add("Wan скорость", "Wan 2.2 на 4090: 210 секунд на клип 1280x720.", kind="result",
+              claims=[{"subject": "Wan 2.2", "predicate": "time 4090", "value": "210 s"}])["id"]
+    a.sync()
+    a.update(d, scope="personal")
+    a.sync()
+    assert d not in a.repo.read("relations/claims.jsonl") and d in a.repo.read("personal/relations/claims.jsonl")
+    assert "Wan" not in a.repo.git("ls-files")
+    assert a.get(d)["claims"]
+    a.update(d, scope="shared")
+    assert d in a.repo.read("relations/claims.jsonl") and d not in a.repo.read("personal/relations/claims.jsonl")
+
+
+def test_privatize_moves_old_project_docs(tmp_path):
+    s = make_service(tmp_path, "pv", None)
+    d = s.add("Старый проектный", "Сервер проекта на 10.0.0.5.", category="projects/web", scope=None)["id"]
+    assert s.get(d)["path"].startswith("personal/")
+    s.update(d, scope="shared", category="infra")            # pretend it was written before scopes existed
+    assert [x["id"] for x in s.privatize()] == []
+    s.update(d, project="web", scope="personal")
+    s.update(d, scope="personal")
+    s.repo.move(s.get(d)["path"], s.get(d)["path"].removeprefix("personal/"))   # an old shared file
+    s.refresh()
+    assert [x["id"] for x in s.privatize()] == [d]
+    s.privatize(apply=True)
+    assert s.get(d)["path"].startswith("personal/") and not s.privatize()

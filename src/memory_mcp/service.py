@@ -33,7 +33,7 @@ from memory_mcp.documents import (
 )
 from memory_mcp.embed import EmbeddingProvider, default_provider
 from memory_mcp.index import Index, claim_key
-from memory_mcp.repo import GitError, KnowledgeRepo, SyncResult
+from memory_mcp.repo import PERSONAL, GitError, KnowledgeRepo, SyncResult
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,8 @@ RELATION_TYPES = ("related", "duplicate", "semantic_duplicate", "contradicts", "
                   "references")
 VERDICT_TYPES = ("compatible", "contradiction", "conditional", "insufficient_evidence", "duplicate", "not_duplicate")
 SYNC_VERDICTS = ("keep_remote", "keep_local")
+SCOPES = ("shared", "personal")
+LOGS = (RELATIONS, CLAIMS, VERDICTS, FEEDBACK)
 
 
 class NotFound(KeyError):
@@ -73,6 +75,7 @@ class KnowledgeService:
         self.push_after_write = push_after_write   # debounced push right after each write
         self.lock = threading.RLock()
         self._push_timer: threading.Timer | None = None
+        self._fresh: dict[str, bool] = {}   # documents being added: id -> personal, before they are indexed
 
     # ================= startup and indexing =================
 
@@ -152,9 +155,10 @@ class KnowledgeService:
             pos += len(emb)
 
     def _load_logs(self) -> None:
-        self.index.load_relations(self.repo.read_jsonl(RELATIONS))
-        self.index.load_claims(self.repo.read_jsonl(CLAIMS))
-        self.index.load_verdicts(self.repo.read_jsonl(VERDICTS))
+        both = {name: self.repo.read_jsonl(name) + self.repo.read_jsonl(PERSONAL + name) for name in LOGS}
+        self.index.load_relations(both[RELATIONS])
+        self.index.load_claims(both[CLAIMS])
+        self.index.load_verdicts(both[VERDICTS])
 
     def rebuild(self) -> dict[str, int]:
         """Drop the local index and make it again from the repository (after damage or a model change)."""
@@ -164,6 +168,54 @@ class KnowledgeService:
             return self.refresh(force=True)
 
     # ================= helpers =================
+
+    def _personal(self, doc_id: str) -> bool:
+        if doc_id in self._fresh:
+            return self._fresh[doc_id]
+        row = self.index.get(doc_id)
+        return bool(row and row["path"].startswith(PERSONAL))
+
+    def _log(self, name: str, *doc_ids: str) -> str:
+        """A record that names a personal document goes to the personal copy of the log, never to git."""
+        return PERSONAL + name if any(self._personal(d) for d in doc_ids) else name
+
+    @staticmethod
+    def _scope(doc: Document, scope: str | None) -> bool:
+        """True for personal. Shared = reusable ML knowledge (training, models, workflows, measurements) that names
+        no project; the user's projects and preferences stay on this machine."""
+        mine = bool(doc.project) or doc.kind == "preference" or doc.category.split("/")[0] in ("projects", "user")
+        if scope is None:
+            return mine
+        if scope not in SCOPES:
+            raise ValueError(f"scope is one of {', '.join(SCOPES)}")
+        if scope == "shared" and mine:
+            raise ValueError("shared documents name no project, are not preferences and are not under projects/ "
+                             "or user/: drop project / change kind or category, or use scope=personal")
+        return scope == "personal"
+
+    def _move_records(self, doc_id: str) -> list[str]:
+        """After a document changed scope, put its log records where they belong now (shared only when every
+        document a record names is shared). Returns the shared logs that changed."""
+        claim_ids = {c["id"] for c in self.index.claims_of(doc_id)}
+        touched = []
+        for name in LOGS:
+            keep: dict[str, list[dict]] = {name: [], PERSONAL + name: []}
+            moved = False
+            for src in (name, PERSONAL + name):
+                for r in self.repo.read_jsonl(src):
+                    ids = _record_docs(r, self.index)
+                    if doc_id not in ids and not claim_ids & set(r.get("pair", "").split(":")):
+                        keep[src].append(r)
+                        continue
+                    dst = self._log(name, *ids, doc_id)
+                    keep[dst].append(r)
+                    moved |= dst != src
+            if moved:
+                for dst, records in keep.items():
+                    self.repo.write(dst, "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n"
+                                                 for r in records))
+                touched.append(name)
+        return touched
 
     def _model(self) -> str:
         return self.emb.get_model_id() + "#" + config.PIPELINE_VERSION
@@ -224,7 +276,7 @@ class KnowledgeService:
                "created_at": utcnow(), "by": config.AUTHOR}
         if removed:
             rec["removed"] = True
-        self.repo.append_jsonl(RELATIONS, rec)
+        self.repo.append_jsonl(self._log(RELATIONS, source, target), rec)
         return rec
 
     # ================= write operations =================
@@ -233,7 +285,7 @@ class KnowledgeService:
             tags: list[str] | str | None = None, aliases: list[str] | str | None = None, project: str | None = None,
             source_type: str = "agent", source_reference: str | None = None, confidence: str = "unverified",
             importance: int = 2, claims: list[dict] | None = None, supersedes: list[str] | None = None,
-            force: bool = False) -> dict[str, Any]:
+            force: bool = False, scope: str | None = None) -> dict[str, Any]:
         content = (content or "").strip()
         if not content:
             raise ValueError("content is empty")
@@ -245,6 +297,7 @@ class KnowledgeService:
                            aliases=aliases or [], project=project, source_type=source_type,
                            source_reference=source_reference, confidence=confidence, importance=importance,
                            supersedes=sup)
+            personal = self._scope(doc, scope)
             twins = [d for d in self.index.by_hash(doc.content_hash()) if self.index.get(d)["status"] == "active"]
             if twins and not force:
                 return {"status": "duplicate", "duplicate_of": twins[0],
@@ -257,7 +310,8 @@ class KnowledgeService:
                 return {"status": "probable_duplicate", "duplicate_of": probable[0][0], "similarity": probable[0][1],
                         "message": "almost the same document exists: knowledge_update it, or add with force=true "
                                    "if this is really new"}
-            path = doc.default_path()
+            path = (PERSONAL if personal else "") + doc.default_path()
+            self._fresh[doc.id] = personal
             notes = self._auto_relations(doc.id, near)
             for old in sup:
                 self._relation(doc.id, old, "supersedes", 1.0, "author")
@@ -265,7 +319,8 @@ class KnowledgeService:
             if claims:
                 self._write_claims(doc.id, claims)
             self._save(doc, path, f"add: {doc.title} ({doc.id[:8]})", [RELATIONS, CLAIMS, "knowledge"])
-            out = {"status": "created", "id": doc.id, "path": path,
+            self._fresh.pop(doc.id, None)
+            out = {"status": "created", "id": doc.id, "path": path, "scope": SCOPES[personal],
                    "validation_status": "needs_review" if notes["review"] else "ok", **notes}
             if claims:
                 out["claim_conflicts"] = self._claim_candidates(doc_ids=[doc.id])
@@ -294,7 +349,9 @@ class KnowledgeService:
                kind: str | None = None, tags: list[str] | str | None = None, aliases: list[str] | str | None = None,
                add_aliases: list[str] | str | None = None, project: str | None = None, status: str | None = None,
                confidence: str | None = None, importance: int | None = None, source_type: str | None = None,
-               source_reference: str | None = None, claims: list[dict] | None = None) -> dict[str, Any]:
+               source_reference: str | None = None, claims: list[dict] | None = None,
+               scope: str | None = None) -> dict[str, Any]:
+        """project="" clears the project. scope moves the document between the shared repository and this machine."""
         with self.lock:
             doc, path = self.load(ref)
             data = {**doc.model_dump(), "body": strip_title(doc.title, doc.body)}   # heading follows a new title
@@ -306,15 +363,26 @@ class KnowledgeService:
                 data["aliases"] = list(data["aliases"]) + _str_list(add_aliases)
             if content is not None and len(content) > config.MAX_CONTENT_CHARS:
                 raise ValueError(f"content is longer than {config.MAX_CONTENT_CHARS} characters")
+            if project == "":
+                data["project"] = None
             new = Document(**{**data, "updated_at": utcnow()})
-            new_path = new.default_path() if (new.category != doc.category or new.title != doc.title) else path
+            was = path.startswith(PERSONAL)
+            personal = self._scope(new, scope) if scope or not was else True
+            new_path = path
+            if new.category != doc.category or new.title != doc.title or personal != was:
+                new_path = (PERSONAL if personal else "") + new.default_path()
             if new_path != path:
                 self.repo.move(path, new_path)
                 self.index.remove_path(path)
             if claims:
+                self._fresh[new.id] = personal
                 self._write_claims(new.id, claims)
             self._save(new, new_path, f"update: {new.title} ({new.id[:8]})", [path, CLAIMS])
-            out = {"status": "updated", "id": new.id, "path": new_path}
+            self._fresh.pop(new.id, None)
+            if personal != was:
+                self.repo.commit(self._move_records(new.id), f"move: {new.id[:8]} {SCOPES[personal]}")
+                self._load_logs()
+            out = {"status": "updated", "id": new.id, "path": new_path, "scope": SCOPES[personal]}
             if claims:
                 out["claim_conflicts"] = self._claim_candidates(doc_ids=[new.id])
             return out
@@ -351,13 +419,25 @@ class KnowledgeService:
     def feedback(self, ref: str, useful: bool, query: str | None = None, note: str | None = None) -> dict[str, Any]:
         with self.lock:
             doc_id = self.resolve(ref)
-            self.repo.append_jsonl(FEEDBACK, {"document_id": doc_id, "useful": useful, "query": query, "note": note,
+            self.repo.append_jsonl(self._log(FEEDBACK, doc_id), {"document_id": doc_id, "useful": useful, "query": query, "note": note,
                                               "by": config.AUTHOR, "at": utcnow()})
             self.repo.commit([FEEDBACK], f"feedback: {doc_id[:8]} {'+' if useful else '-'}")
             if not useful and note:
                 self._set_status(doc_id, "needs_review", note[:80])
             self._schedule_push()
             return {"status": "recorded", "id": doc_id}
+
+    def privatize(self, apply: bool = False) -> list[dict[str, str]]:
+        """Shared documents that belong to the user (project, preference, projects/ or user/ category): listed, or
+        with apply=True moved to the personal folder. They leave the repository from the next commit on."""
+        with self.lock:
+            found = [r for r in self.index.list(status=None, limit=100000) if not r["path"].startswith(PERSONAL)
+                     and self._scope(Document(title=r["title"], body="-", category=r["category"], kind=r["kind"],
+                                              project=r["project"]), None)]
+            out = [{"id": r["id"], "title": r["title"], "path": r["path"]} for r in found]
+            for r in found if apply else []:
+                self.update(r["id"], scope="personal")
+            return out
 
     # ================= claims and contradictions =================
 
@@ -370,7 +450,7 @@ class KnowledgeService:
                 raise ValueError("each claim needs subject, predicate and value")
             cond = {str(k): v for k, v in (c.get("conditions") or {}).items() if v not in (None, "")}
             cid = _rid(doc_id, claim_key(subject, predicate), repr(sorted(cond.items())))
-            self.repo.append_jsonl(CLAIMS, {"id": cid, "document_id": doc_id, "subject": subject,
+            self.repo.append_jsonl(self._log(CLAIMS, doc_id), {"id": cid, "document_id": doc_id, "subject": subject,
                                             "predicate": predicate, "value": value, "conditions": cond,
                                             "evidence": c.get("evidence"), "extracted_at": utcnow(),
                                             "by": config.AUTHOR})
@@ -472,7 +552,7 @@ class KnowledgeService:
             else:                                    # a pair of documents (duplicates)
                 docs = [self.resolve(a_id), self.resolve(b_id)]
                 pair = _pair(*docs)
-            self.repo.append_jsonl(VERDICTS, {"pair": pair, "verdict": verdict, "explanation": explanation,
+            self.repo.append_jsonl(self._log(VERDICTS, *docs), {"pair": pair, "verdict": verdict, "explanation": explanation,
                                               "confidence": confidence, "by": config.AUTHOR, "at": utcnow()})
             if verdict == "contradiction":
                 self._relation(docs[0], docs[1], "contradicts", confidence, "agent", explanation)
@@ -606,7 +686,7 @@ class KnowledgeService:
         snippet = self.index.chunk_text(chunk_id) if chunk_id else row["body"]
         return {"id": row["id"], "title": row["title"], "category": row["category"], "kind": row["kind"],
                 "project": row["project"], "status": row["status"], "confidence": row["confidence"],
-                "path": row["path"], "updated_at": row["updated_at"], "content": snippet,
+                "scope": SCOPES[row["path"].startswith(PERSONAL)], "path": row["path"], "updated_at": row["updated_at"], "content": snippet,
                 **{k: v for k, v in info.items() if k in ("rrf", "sim", "matched_by", "alias") and v is not None},
                 "relations": [{"type": r["relation_type"], "id": r["other"], "direction": r["direction"]}
                               for r in self.index.relations_of(row["id"])][:6]}
@@ -764,6 +844,20 @@ def _json(text: str | None) -> dict:
         return {}
 
 
+def _record_docs(r: dict, index: Index) -> list[str]:
+    """Documents a log record names (a verdict on two claims names their documents)."""
+    ids = [r[k] for k in ("document_id", "source", "target") if r.get(k)]
+    for part in (r.get("pair") or "").split(":"):
+        row = index.get(part) if len(part) > 16 else None
+        if row:
+            ids.append(row["id"])
+        else:
+            claim = index.claim(part) if part else None
+            if claim:
+                ids.append(claim["document_id"])
+    return ids
+
+
 def _as_list(v: list[str] | str | None) -> list[str]:
     if not v:
         return []
@@ -796,7 +890,8 @@ def _rel_view(r: dict, other: dict | None) -> dict[str, Any]:
 
 def line(r: dict[str, Any]) -> str:
     """`id8 kind·project [category] title: text (date)` - one result per line."""
-    where = "·".join(filter(None, [r["kind"] if r["kind"] not in ("fact", "note") else "", r.get("project")]))
+    where = "·".join(filter(None, [r["kind"] if r["kind"] not in ("fact", "note") else "", r.get("project"),
+                                   "personal" if r.get("scope") == "personal" else ""]))
     head = r["id"][:8] + (f" {where}" if where else "") + f" [{r['category']}]"
     if r.get("status") and r["status"] != "active":
         head += f" ({r['status']})"

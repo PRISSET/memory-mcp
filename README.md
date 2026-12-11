@@ -1,6 +1,6 @@
 # memory-mcp
 
-Локальная база технических знаний, общая для всех AI-агентов на компьютере (редакторы и терминальные агенты) и для нескольких компьютеров.
+Локальная база технических знаний для всех AI-агентов на компьютере (редакторы и терминальные агенты): общая часть синхронизируется между людьми и машинами через git, личная остаётся на машине.
 
 Знания хранятся в Markdown в вашем приватном git-репозитории. Поиск идёт локально: SQLite FTS5 плюс эмбеддинги
 EmbeddingGemma 2 (ONNX INT8, CPU, ~330 МБ, GPU не занимает).
@@ -31,6 +31,11 @@ Antigravity (agy и IDE), Gemini CLI, Qwen Code, Codex, opencode. В глоба�
 
 ## Как это работает
 
+- Два вида записей. Общие уходят в git: обучение, модели, workflow, замеры, how-to, без названий проектов,
+  серверов, доменов и личных данных. Личные хранятся только на этой машине в `personal/` внутри клона: всё про
+  проекты (`project`), предпочтения и правила (`kind=preference`), серверы, аккаунты. Запись с `project` или
+  `kind=preference` становится личной сама. `mem scope <id> shared|personal` переносит запись между ними,
+  `mem privatize --apply` убирает из общего репозитория то, что туда попало раньше. Поиск идёт по обоим видам.
 - Один документ = один файл `knowledge/<категория>/<slug>-<id>.md` с YAML: постоянный UUID, aliases, tags, kind,
   status, confidence, supersedes.
 - Связи, claims и вердикты лежат в `relations/*.jsonl`. Эти файлы только дописываются и сливаются в git как union.
@@ -62,7 +67,9 @@ Resources: `knowledge://manifest`, `knowledge://categories`, `knowledge://system
 ```
 mem s какой rank для LoRA          поиск (-c категория, -k тип, -p проект)
 mem add "Заголовок" "текст" -c lora/training -k result -a "rank, network_dim"
+mem add "Заголовок" "текст" -p my-app        личная запись проекта (или -s personal)
 mem show <id> | mem edit <id> | mem archive <id> --by <новый id>
+mem scope <id> personal | mem privatize --apply
 mem dups | mem conflicts | mem resolve <pair> <verdict>
 mem sync | mem health | mem rebuild | mem ui
 ```
